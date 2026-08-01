@@ -1,0 +1,41 @@
+<div class="admin-panel">
+    <div class="admin-sidebar">
+        <h3>Panel de Administración</h3>
+        <div class="admin-menu">
+            <a href="/admin/users" class="active">Usuarios</a>
+            <a href="/admin/comments">Comentarios</a>
+            <a href="/admin/reports">Reportes</a>
+        </div>
+    </div>
+
+    <div class="admin-content">
+        <h3>Gestión de Usuarios</h3>
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Email</th>
+                    <th>Nombre</th>
+                    <th>Rol</th>
+                    <th>Acciones</th>
+                </tr>
+            </thead>
+            <tbody>
+                <% if (users && users.length > 0) { %>
+                    <% users.forEach(user => { %>
+                        <tr>
+                            <td><%= user.id %></td>
+                            <td><%= user.email %></td>
+                            <td><%= user.nombre %></td>
+                            <td><%= user.rol %></td>
+                            <td>
+                                <button class="btn-small">Editar</button>
+                                <button class="btn-small" style="background: #d00;">Eliminar</button>
+                            </td>
+                        </tr>
+                    <% }); %>
+                <% } %>
+            </tbody>
+        </table>
+    </div>
+</div>

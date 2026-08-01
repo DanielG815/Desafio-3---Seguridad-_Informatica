@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title><%= movie.title %> - CineVault v2</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Arial, sans-serif; background: #141414; color: #fff; min-height: 100vh; }
+        header { display: flex; justify-content: space-between; align-items: center; padding: 20px 40px; background: #0b0b0b; border-bottom: 1px solid #333; position: sticky; top: 0; z-index: 100; }
+        .logo { font-size: 32px; font-weight: 800; color: #2e7d32; letter-spacing: -1px; }
+        nav a { color: #e5e5e5; text-decoration: none; margin-left: 25px; font-size: 14px; }
+        nav a:hover { color: #4caf50; }
+        .user-menu a { background: #2e7d32; padding: 8px 16px; border-radius: 4px; font-weight: 600; }
+        .container { max-width: 1200px; margin: 0 auto; padding: 40px; }
+        .movie-detail { display: flex; gap: 40px; }
+        .poster { width: 350px; flex-shrink: 0; }
+        .poster img { width: 100%; border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.6); }
+        .info { flex: 1; }
+        .info h1 { font-size: 40px; margin-bottom: 15px; }
+        .meta { color: #b3b3b3; margin-bottom: 10px; font-size: 15px; }
+        .rating { color: #f5c518; font-size: 18px; margin-bottom: 20px; }
+        .overview { font-size: 16px; line-height: 1.6; color: #ddd; margin-bottom: 25px; }
+        .genres { margin-bottom: 25px; }
+        .genre-tag { display: inline-block; background: #333; padding: 5px 12px; border-radius: 20px; margin-right: 8px; font-size: 13px; }
+        .btn { display: inline-block; padding: 12px 20px; border: none; border-radius: 5px; cursor: pointer; font-size: 14px; font-weight: 600; text-decoration: none; }
+        .btn-fav { background: #2e7d32; color: #fff; }
+        .btn-fav:hover { background: #388e3c; }
+        .btn-fav.active { background: #333; color: #f5c518; }
+        .comments { margin-top: 50px; }
+        .comments h2 { margin-bottom: 20px; font-size: 24px; }
+        .comment-form { background: #1f1f1f; border-radius: 8px; padding: 20px; margin-bottom: 25px; }
+        .comment-form textarea { width: 100%; background: #333; border: 1px solid #444; border-radius: 5px; color: #fff; padding: 12px; font-size: 14px; resize: vertical; min-height: 80px; outline: none; }
+        .comment-form textarea:focus { border-color: #2e7d32; }
+        .comment-form .btn { margin-top: 10px; }
+        .comment { background: #1f1f1f; border-radius: 8px; padding: 15px 20px; margin-bottom: 15px; border-left: 4px solid #2e7d32; }
+        .comment .head { display: flex; justify-content: space-between; margin-bottom: 8px; }
+        .comment .author { font-weight: 600; color: #e5e5e5; }
+        .comment .date { color: #888; font-size: 12px; }
+        .comment .report-btn { background: none; border: none; color: #888; cursor: pointer; font-size: 12px; margin-top: 8px; }
+        .comment .report-btn:hover { color: #4caf50; }
+        .notice { color: #b3b3b3; font-size: 14px; margin: 15px 0; }
+        .banner { background: #2e7d32; color: #fff; text-align: center; padding: 10px; font-size: 13px; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <div class="banner">🔒 CineVault v2 - SECURE (Laboratorio OWASP Top 10 - Mitigaciones Aplicadas)</div>
+    <header>
+        <div class="logo">CineVault <span style="font-size:14px;color:#4caf50;">[v2-secure]</span></div>
+        <nav>
+            <a href="/">Inicio</a>
+            <a href="/search?q=">Buscar</a>
+            <% if (user) { %>
+                <a class="user-menu" href="/perfil/<%= user.id %>">Mi Perfil</a>
+                <a href="/logout">Salir</a>
+            <% } else { %>
+                <a href="/login">Iniciar Sesión</a>
+                <a href="/registro">Registrarse</a>
+            <% } %>
+        </nav>
+    </header>
+
+    <div class="container">
+        <div class="movie-detail">
+            <div class="poster">
+                <% if (movie.poster_path) { %>
+                    <img src="https://image.tmdb.org/t/p/w500<%= movie.poster_path %>" alt="<%= movie.title %>">
+                <% } else { %>
+                    <div style="width:100%;height:500px;background:#222;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#666;">Sin imagen</div>
+                <% } %>
+            </div>
+            <div class="info">
+                <h1><%= movie.title %></h1>
+                <div class="meta"><%= movie.release_date ? new Date(movie.release_date).toLocaleDateString() : 'Fecha N/A' %> | <%= movie.runtime ? movie.runtime + ' min' : '' %></div>
+                <div class="rating">★ <%= movie.vote_average ? movie.vote_average.toFixed(1) : 'N/A' %> / 10</div>
+                <p class="overview"><%= movie.overview || 'Sin descripción disponible.' %></p>
+                <% if (movie.genres && movie.genres.length) { %>
+                    <div class="genres">
+                        <% movie.genres.forEach(g => { %>
+                            <span class="genre-tag"><%= g.name %></span>
+                        <% }); %>
+                    </div>
+                <% } %>
+                <% if (user) { %>
+                    <button class="btn btn-fav" id="favBtn" onclick="toggleFavorite(<%= movie.id %>)">♥ Agregar a Favoritos</button>
+                <% } %>
+            </div>
+        </div>
+
+        <div class="comments">
+            <h2>Comentarios</h2>
+
+            <% if (!user) { %>
+                <div class="notice">Debe <a href="/login" style="color:#4caf50;">iniciar sesión</a> para comentar.</div>
+            <% } else { %>
+                <div class="comment-form">
+                    <form action="/pelicula/<%= movie.id %>/comentario" method="POST" onsubmit="return submitComment(event)">
+                        <textarea name="texto" placeholder="Escribe tu comentario..." required></textarea>
+                        <button type="submit" class="btn btn-fav">Publicar Comentario</button>
+                    </form>
+                </div>
+            <% } %>
+
+            <div id="comments-list">
+                <% if (comments && comments.length > 0) { %>
+                    <% comments.forEach(comment => { %>
+                        <div class="comment">
+                            <div class="head">
+                                <span class="author"><%= comment.usuario_nombre %></span>
+                                <span class="date"><%= new Date(comment.fecha).toLocaleString() %></span>
+                            </div>
+                            <!-- MITIGACIÓN XSS: renderizado escapado con <%= %> -->
+                            <p><%= comment.texto %></p>
+                            <% if (user) { %>
+                                <button class="report-btn" onclick="reportComment(<%= comment.id %>)">⚠ Reportar comentario</button>
+                            <% } %>
+                        </div>
+                    <% }); %>
+                <% } else { %>
+                    <div class="notice">No hay comentarios para esta película.</div>
+                <% } %>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        function toggleFavorite(movieId) {
+            fetch('/pelicula/' + movieId + '/favorito', { method: 'POST' })
+                .then(r => r.json())
+                .then(d => {
+                    const btn = document.getElementById('favBtn');
+                    if (d.favorited) {
+                        btn.textContent = '♥ En Favoritos';
+                        btn.classList.add('active');
+                    } else {
+                        btn.textContent = '♥ Agregar a Favoritos';
+                        btn.classList.remove('active');
+                    }
+                });
+        }
+
+        function submitComment(e) {
+            e.preventDefault();
+            const form = e.target;
+            const texto = form.querySelector('textarea').value;
+            fetch(form.action, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: 'texto=' + encodeURIComponent(texto)
+            })
+            .then(r => r.json())
+            .then(d => {
+                if (d.success) {
+                    location.reload();
+                } else if (d.error) {
+                    alert(d.error);
+                }
+            });
+        }
+
+        function reportComment(commentId) {
+            const motivo = prompt('Motivo del reporte:');
+            if (!motivo) return;
+            fetch('/comentario/' + commentId + '/reportar', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: 'motivo=' + encodeURIComponent(motivo)
+            })
+            .then(r => r.json())
+            .then(d => { if (d.success) alert('Comentario reportado'); });
+        }
+    </script>
+</body>
+</html>

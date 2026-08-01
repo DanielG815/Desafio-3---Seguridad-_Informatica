@@ -1,5 +1,5 @@
-// CineVault - Secure Version Server
-// Todas las vulnerabilidades corregidas: SQL Injection, XSS, SSRF, etc.
+// Servidor principal de CineVault - VERSIÓN 2 (SEGURA)
+// IMPLEMENTACIÓN CON CONTROLES DE SEGURIDAD OWASP TOP 10
 
 require('dotenv').config();
 const express = require('express');
@@ -11,285 +11,314 @@ const rateLimit = require('express-rate-limit');
 const { body, validationResult } = require('express-validator');
 const jwt = require('jsonwebtoken');
 const session = require('express-session');
+const cookieParser = require('cookie-parser');
 const crypto = require('crypto');
 const fs = require('fs');
-const os = require('os');
 const { execFile } = require('child_process');
-const crypto = require('crypto');
+const { URL } = require('url');
 
 const TMDBService = require('./tmdb.service');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const TMDB_API_KEY = process.env.TMDB_API_KEY || 'e5d86b492f30d1b695069fefdfe9abd0';
+const JWT_SECRET = process.env.JWT_SECRET || 'cinevault-secure-jwt-secret-key-production-change-2026';
 
-// Configuración de base de datos segura (prepared statements)
+// Configuración de base de datos segura (cinevault_secure con Prepared Statements)
 const dbConfig = {
   host: process.env.DB_HOST || 'localhost',
   user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
+  password: process.env.DB_PASSWORD || 'root',
   database: process.env.DB_NAME || 'cinevault_secure',
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
-  connectTimeout: 10000,
-  ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false
+  connectTimeout: 10000
 };
 
 // Pool de conexiones MySQL seguro
 const pool = mysql.createPool(dbConfig);
 
 // Iniciar TMDB Service
-tmdbService = new TMDBService();
+const tmdbService = new TMDBService();
 
-// Middlewares de seguridad
+// ====================================================
+// MIDDLEWARES DE SEGURIDAD (Security Misconfiguration A05)
+// ====================================================
+
+// 1. Helmet: Content Security Policy, HSTS, No-Cache, Frameguard
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      styleSrc: ["'self'"],
-      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      scriptSrc: ["'self'", "'unsafe-inline'"],
       imgSrc: ["'self'", "data:", "https:", "https://image.tmdb.org"],
       connectSrc: ["'self'", "https://api.themoviedb.org"]
     }
-  }
+  },
+  crossOriginEmbedderPolicy: false
 }));
 
-// Configuración segura de session
-app.use(session({
-  secret: process.env.SESSION_SECRET || 'cinevault-secure-secret-key-change-in-production',
-  resave: false,
-  saveUninitialized: false,
-  cookie: {
-    secure: process.env.NODE_ENV === 'production',
-    httpOnly: true,
-    maxAge: 24 * 60 * 60 * 1000,
-    sameSite: 'strict'
-  }
-}));
-
-// Body parser
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-app.use(express.static(path.join(__dirname, 'public')));
-
-// EJS como motor de plantillas
-app.set('view engine', 'ejs');
-app.set('views', path.join(__dirname, 'views'));
-
-// Rate Limiting avanzado
+// 2. Rate Limiting Avanzado (Authentication Failure A07)
 const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 5,
-  message: 'Demasiados intentos de login, intente más tarde.'
+  windowMs: 15 * 60 * 1000, // 15 minutos
+  max: 10, // máximo 10 intentos
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: 'Demasiados intentos desde esta IP, intente nuevamente en 15 minutos.'
 });
 
 const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 1000,
+  max: 500,
+  standardHeaders: true,
+  legacyHeaders: false,
   message: 'Demasiadas solicitudes, intente más tarde.'
 });
-app.use('/api/', generalLimiter);
-app.use('/login', authLimiter);
-app.use('/registro', authLimiter);
 
-// Funciones auxiliares seguras
+app.use(generalLimiter);
+
+// 3. Configuración segura de sesiones y cookies
+app.use(session({
+  secret: process.env.SESSION_SECRET || 'cinevault-secure-session-key-production-2026',
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true, // Protege contra robo de cookie vía XSS
+    maxAge: 24 * 60 * 60 * 1000,
+    sameSite: 'strict', // Protege contra CSRF
+    secure: process.env.NODE_ENV === 'production'
+  }
+}));
+
+app.use(express.json());
+app.use(cookieParser());
+app.use(express.urlencoded({ extended: true }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+app.set('view engine', 'ejs');
+app.set('views', path.join(__dirname, 'views'));
+
+// ====================================================
+// FUNCIONES AUXILIARES DE SEGURIDAD
+// ====================================================
+
+// Generar y verificar hash bcrypt (Cryptographic Failure A02)
 function generateBcryptHash(password) {
   return bcrypt.hashSync(password, 10);
 }
 
 function verifyBcryptPassword(password, storedHash) {
+  if (!password || !storedHash) return false;
   return bcrypt.compareSync(password, storedHash);
 }
 
-define getTokenFromRequest(req) {
-  const token = req.headers.authorization?.split(' ')[1] || req.cookies?.token;
-  return token;
-}
-
-define getCurrentUser(req) {
-  try {
-    const token = getTokenFromRequest(req);
-    if (!token) return null;
-
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'cinevault-secure-jwt-secret-key');
-    return decoded;
-  } catch (error) {
-    return null;
-  }
-}
-
-define isAdmin(user) {
-  return user && user.role === 'admin';
-}
-
-define sanitizeInput(input) {
-  if (!input) return input;
+// Sanitizar entradas para prevenir Stored / Reflected XSS (A03)
+function sanitizeInput(input) {
+  if (!input || typeof input !== 'string') return input;
   return input
+    .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#x27;')
-    .replace(/\/g, '&#x2F;')
+    .replace(/\//g, '&#x2F;')
     .trim();
 }
 
-define validateDomain(url) {
-  try {
-    const parsedUrl = new URL(url);
-    const hostname = parsedUrl.hostname;
+// Autenticación por JWT
+function getTokenFromRequest(req) {
+  return req.headers.authorization?.split(' ')[1] || req.cookies?.token;
+}
 
-    // Bloquear localhost y IPs privadas
-    if (hostname === 'localhost' || 
-        hostname.startsWith('192.168.') ||
-        hostname.startsWith('10.') ||
-        hostname.startsWith('172.') ||
-        hostname === '127.0.0.1') {
+function getCurrentUser(req) {
+  try {
+    const token = getTokenFromRequest(req);
+    if (!token) return req.session?.user || null;
+
+    const decoded = jwt.verify(token, JWT_SECRET);
+    return decoded;
+  } catch (error) {
+    return req.session?.user || null;
+  }
+}
+
+function isAdmin(user) {
+  return user && (user.rol === 'admin' || user.role === 'admin');
+}
+
+// Log de actividad parametrizado
+function logActividad(usuario_id, accion) {
+  const query = 'INSERT INTO logs_seguridad (usuario_id, accion, ip_origen) VALUES (?, ?, ?)';
+  pool.query(query, [usuario_id, accion, '127.0.0.1'], (error) => {
+    if (error) console.error('Error audit log:', error.message);
+  });
+}
+
+// Validación estricta de URL para prevenir SSRF (A10)
+function validateSSRFUrl(inputUrl) {
+  try {
+    const parsed = new URL(inputUrl);
+
+    // Solo esquemas HTTP/HTTPS
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return false;
     }
 
-    // Permitir solo dominios públicos
-    return !hostname.includes('.internal') && 
-           !hostname.includes('.local') &&
-           !hostname.match(/^\d+\.\d+\.\d+\.\d+$/);
-  } catch (error) {
+    const hostname = parsed.hostname.toLowerCase();
+
+    // Bloquear localhost, loopback e IPs privadas (RFC 1918 / RFC 4193)
+    if (
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname === '0.0.0.0' ||
+      hostname === '::1' ||
+      hostname.startsWith('10.') ||
+      hostname.startsWith('192.168.') ||
+      hostname.startsWith('169.254.') ||
+      hostname.endsWith('.internal') ||
+      hostname.endsWith('.local')
+    ) {
+      return false;
+    }
+
+    // Comprobar rango 172.16.0.0 - 172.31.255.255
+    if (hostname.startsWith('172.')) {
+      const parts = hostname.split('.');
+      if (parts.length === 4) {
+        const secondOctet = parseInt(parts[1], 10);
+        if (secondOctet >= 16 && secondOctet <= 31) return false;
+      }
+    }
+
+    return true;
+  } catch (err) {
     return false;
   }
 }
 
-define validateFileUpload(filename) {
-  const allowedExtensions = ['.jpg', '.jpeg', '.png', '.gif'];
-  const extension = path.extname(filename).toLowerCase();
-  return allowedExtensions.includes(extension);
-}
+// ====================================================
+// RUTAS PRINCIPALES
+// ====================================================
 
-// Rutas principales
+// GET / - Catálogo
 app.get('/', async (req, res) => {
   try {
     const popularMovies = await tmdbService.getPopularMovies();
+    const currentUser = getCurrentUser(req);
     res.render('index', {
-      title: 'CineVault - Ver Películas Online',
+      title: 'CineVault v2 - Ver Películas Online (Seguro)',
       movies: popularMovies.results || [],
-      user: req.session.user
+      user: currentUser
     });
   } catch (error) {
-    console.error('Error en página principal:', error);
-    res.status(500).send('Error al cargar la página');
+    console.error('Error en página principal:', error.message);
+    res.status(500).send('Error interno del servidor');
   }
 });
 
-// Ruta de búsqueda
+// GET /search - Búsqueda de películas
 app.get('/search', async (req, res) => {
-  const query = req.query.q;
+  const rawQuery = req.query.q || '';
+  const query = sanitizeInput(rawQuery);
+
   if (!query) {
     return res.redirect('/');
   }
 
   try {
     const searchResults = await tmdbService.searchMovies(query);
+    const currentUser = getCurrentUser(req);
     res.render('search', {
-      title: `Buscar: ${query}`, 
+      title: 'Buscar: ' + query,
       movies: searchResults.results || [],
       query: query,
-      user: req.session.user
+      user: currentUser
     });
   } catch (error) {
-    console.error('Error en búsqueda:', error);
+    console.error('Error en búsqueda:', error.message);
     res.status(500).send('Error al buscar películas');
   }
 });
 
-// Ruta de login segura
+// ====================================================
+// AUTENTICACIÓN Y REGISTRO (SEGURA)
+// ====================================================
+
+// GET /login
 app.get('/login', (req, res) => {
+  const currentUser = getCurrentUser(req);
   res.render('login', {
-    title: 'Iniciar Sesión - CineVault',
-    user: req.session.user
+    title: 'Iniciar Sesión - CineVault v2',
+    user: currentUser,
+    error: null,
+    oldInput: {}
   });
 });
 
-app.post('/login', [
-  body('email').isEmail().withMessage('Email válido requerido'),
-  body('password').notEmpty().withMessage('Contraseña requerida')
+// POST /login - PREPARED STATEMENTS + BCRYPT + RATE LIMITING + JWT SEGURO
+app.post('/login', authLimiter, [
+  body('email').isEmail().withMessage('Ingrese un email válido').normalizeEmail(),
+  body('password').notEmpty().withMessage('La contraseña es requerida')
 ], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    return res.render('login', {
-      title: 'Iniciar Sesión - CineVault',
+    return res.status(400).render('login', {
+      title: 'Iniciar Sesión - CineVault v2',
       errors: errors.array(),
-      user: req.session.user,
+      error: null,
+      user: null,
       oldInput: req.body
     });
   }
 
   const { email, password } = req.body;
 
-  try {
-    // Consulta SQL segura - prepared statements
-    const query = 'SELECT * FROM usuarios WHERE email = ?';
+  // Consulta parametrizada (Prepared Statement contra SQLi)
+  const query = 'SELECT * FROM usuarios WHERE email = ?';
 
-    pool.query(query, [email], async (error, results) => {
-      if (error) {
-        console.error('Error en consulta SQL:', error);
-        return res.render('login', {
-          title: 'Iniciar Sesión - CineVault',
-          error: 'Error de base de datos',
-          user: req.session.user,
+  pool.query(query, [email], (error, results) => {
+    if (error) {
+      console.error('Error en consulta SQL:', error.message);
+      return res.status(500).send('Error interno del servidor');
+    }
+
+    if (results.length > 0) {
+      const user = results[0];
+
+      // Verificación de cuenta bloqueada
+      if (user.bloqueado) {
+        return res.status(403).render('login', {
+          title: 'Iniciar Sesión - CineVault v2',
+          error: 'Cuenta bloqueada por seguridad. Contacte al administrador.',
+          user: null,
           oldInput: req.body
         });
       }
 
-      if (results.length > 0) {
-        const user = results[0];
+      // Verificación segura de contraseña bcrypt (A02)
+      const validPassword = verifyBcryptPassword(password, user.password);
 
-        // Verificar si la cuenta está bloqueada
-        if (user.bloqueado) {
-          return res.render('login', {
-            title: 'Iniciar Sesión - CineVault',
-            error: 'Cuenta bloqueada. Contacte al administrador.',
-            user: req.session.user,
-            oldInput: req.body
-          });
-        }
+      if (validPassword) {
+        // Actualizar fecha de último login
+        pool.query('UPDATE usuarios SET ultimo_login = NOW() WHERE id = ?', [user.id]);
 
-        // Verificar contraseña con bcrypt
-        if (!verifyBcryptPassword(password, user.password)) {
-          // Incrementar contador de intentos fallidos
-          const intentos = (user.intentos_fallidos || 0) + 1;
-          const queryUpdate = 'UPDATE usuarios SET intentos_fallidos = ? WHERE id = ?';
-          pool.query(queryUpdate, [intentos, user.id]);
-
-          // Bloquear cuenta después de 5 intentos fallidos
-          if (intentos >= 5) {
-            const queryBlock = 'UPDATE usuarios SET bloqueado = TRUE WHERE id = ?';
-            pool.query(queryBlock, [user.id]);
-          }
-
-          return res.render('login', {
-            title: 'Iniciar Sesión - CineVault',
-            error: 'Credenciales inválidas',
-            user: req.session.user,
-            oldInput: req.body
-          });
-        }
-
-        // Resetear contador de intentos fallidos y actualizar último login
-        const queryReset = 'UPDATE usuarios SET intentos_fallidos = 0, ultimo_login = NOW() WHERE id = ?';
-        pool.query(queryReset, [user.id]);
-
-        // Crear sesión segura
         req.session.user = {
           id: user.id,
           email: user.email,
-          role: user.rol || 'user'
+          nombre: user.nombre,
+          rol: user.rol || 'user'
         };
 
-        // Generar token JWT seguro
+        // Generar token JWT seguro con el secreto de entorno
         const token = jwt.sign(
-          { id: user.id, email: user.email, role: user.rol || 'user' },
-          process.env.JWT_SECRET || 'cinevault-secure-jwt-secret-key',
+          { id: user.id, email: user.email, rol: user.rol || 'user' },
+          JWT_SECRET,
           { expiresIn: '24h' }
         );
 
+        // Cookie segura HttpOnly, SameSite: Strict
         res.cookie('token', token, {
           httpOnly: true,
           secure: process.env.NODE_ENV === 'production',
@@ -297,121 +326,158 @@ app.post('/login', [
           sameSite: 'strict'
         });
 
-        res.redirect('/perfil/' + user.id);
-      } else {
-        res.render('login', {
-          title: 'Iniciar Sesión - CineVault',
-          error: 'Credenciales inválidas',
-          user: req.session.user,
-          oldInput: req.body
-        });
+        logActividad(user.id, 'login exitoso');
+        return res.redirect('/perfil/' + user.id);
       }
-    });
-  } catch (error) {
-    console.error('Error en login:', error);
-    res.status(500).send('Error interno del servidor');
-  }
-});
+    }
 
-// Ruta de registro segura
-app.get('/registro', (req, res) => {
-  res.render('register', {
-    title: 'Crear Cuenta - CineVault',
-    user: req.session.user
+    // Mensaje genérico para evitar enumeración de usuarios
+    res.status(401).render('login', {
+      title: 'Iniciar Sesión - CineVault v2',
+      error: 'Credenciales inválidas',
+      user: null,
+      oldInput: { email: req.body.email }
+    });
   });
 });
 
-app.post('/registro', [
-  body('email').isEmail().withMessage('Email válido requerido'),
-  body('password').isLength({ min: 8 }).withMessage('Contraseña debe tener al menos 8 caracteres'),
-  body('nombre').notEmpty().withMessage('Nombre requerido'),
-  body('password').matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/).withMessage('Contraseña debe contener mayúscula, minúscula, número y símbolo')
-], async (req, res) => {
+// GET /registro
+app.get('/registro', (req, res) => {
+  const currentUser = getCurrentUser(req);
+  res.render('register', {
+    title: 'Crear Cuenta - CineVault v2',
+    user: currentUser,
+    error: null,
+    oldInput: {}
+  });
+});
+
+// POST /registro - BCRYPT + PREPARED STATEMENTS + VALIDACIÓN
+app.post('/registro', authLimiter, [
+  body('email').isEmail().withMessage('Email válido requerido').normalizeEmail(),
+  body('password').isLength({ min: 8 }).withMessage('La contraseña debe tener al menos 8 caracteres'),
+  body('nombre').trim().notEmpty().withMessage('Nombre completo requerido')
+], (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    return res.render('register', {
-      title: 'Crear Cuenta - CineVault',
+    return res.status(400).render('register', {
+      title: 'Crear Cuenta - CineVault v2',
       errors: errors.array(),
-      user: req.session.user,
+      error: null,
+      user: null,
       oldInput: req.body
     });
   }
 
   const { email, password, nombre } = req.body;
+  const sanitizedNombre = sanitizeInput(nombre);
+
+  // Generar hash bcrypt con costo 10 (A02)
   const passwordHash = generateBcryptHash(password);
 
-  try {
-    const query = 'INSERT INTO usuarios (email, password, nombre, rol) VALUES (?, ?, ?, ?)';
+  // Prepared Statement (A03)
+  const query = 'INSERT INTO usuarios (email, password, nombre, rol) VALUES (?, ?, ?, ?)';
 
-    pool.query(query, [email, passwordHash, nombre, 'user'], (error, results) => {
-      if (error) {
-        console.error('Error insertando usuario:', error);
-        return res.render('register', {
-          title: 'Crear Cuenta - CineVault',
-          error: 'Error al crear cuenta: ' + error.message,
-          user: req.session.user,
+  pool.query(query, [email, passwordHash, sanitizedNombre, 'user'], (error, results) => {
+    if (error) {
+      if (error.code === 'ER_DUP_ENTRY') {
+        return res.status(400).render('register', {
+          title: 'Crear Cuenta - CineVault v2',
+          error: 'El correo electrónico ya está registrado',
+          user: null,
           oldInput: req.body
         });
       }
+      console.error('Error insertando usuario:', error.message);
+      return res.status(500).send('Error interno al crear cuenta');
+    }
 
-      res.redirect('/login');
-    });
-  } catch (error) {
-    console.error('Error en registro:', error);
-    res.status(500).send('Error interno del servidor');
-  }
+    const newUserId = results.insertId;
+    logActividad(newUserId, 'usuario registrado');
+    res.redirect('/login');
+  });
 });
 
-// Ruta de perfil segura (protección contra IDOR)
-app.get('/perfil/:id', async (req, res) => {
-  const userId = req.params.id;
+// GET /logout
+app.get('/logout', (req, res) => {
+  req.session.destroy();
+  res.clearCookie('token');
+  res.redirect('/');
+});
+
+// ====================================================
+// PERFIL Y CONTROL DE ACCESO (PROTECCIÓN IDOR A01)
+// ====================================================
+
+// GET /perfil/:id - CONTROL DE ACCESO BASADO EN ROLES Y PROPIEDAD
+app.get('/perfil/:id', (req, res) => {
+  const targetUserId = parseInt(req.params.id, 10);
   const currentUser = getCurrentUser(req);
 
   if (!currentUser) {
     return res.redirect('/login');
   }
 
-  // Middleware RBAC: usuarios solo pueden acceder a su propio perfil
-  if (currentUser.role !== 'admin' && currentUser.id !== parseInt(userId)) {
-    return res.status(403).send('Acceso no autorizado');
+  if (isNaN(targetUserId)) {
+    return res.status(400).send('ID de usuario inválido');
   }
 
-  try {
-    const query = 'SELECT id, email, nombre, rol FROM usuarios WHERE id = ?';
+  // MITIGACIÓN IDOR (A01): Solo el propio usuario o el administrador pueden acceder
+  if (currentUser.id !== targetUserId && !isAdmin(currentUser)) {
+    return res.status(403).send('<h1>403 Prohibido</h1><p>Acceso no autorizado al perfil solicitado (Control de acceso verificado).</p>');
+  }
 
-    pool.query(query, [userId], (error, results) => {
-      if (error) {
-        console.error('Error obteniendo perfil:', error);
-        return res.status(500).send('Error obteniendo perfil');
+  const userQuery = 'SELECT id, email, nombre, rol, creado_en FROM usuarios WHERE id = ?';
+
+  pool.query(userQuery, [targetUserId], (error, results) => {
+    if (error) {
+      console.error('Error obteniendo perfil:', error.message);
+      return res.status(500).send('Error interno del servidor');
+    }
+
+    if (results.length === 0) {
+      return res.status(404).send('Usuario no encontrado');
+    }
+
+    const profileUser = results[0];
+
+    const favQuery = 'SELECT f.pelicula_id_tmdb, p.titulo FROM favoritos f JOIN peliculas p ON f.pelicula_id_tmdb = p.id_tmdb WHERE f.usuario_id = ?';
+
+    pool.query(favQuery, [targetUserId], (favError, favResults) => {
+      if (favError) {
+        console.error('Error obteniendo favoritos:', favError.message);
+        return res.status(500).send('Error interno del servidor');
       }
-
-      if (results.length === 0) {
-        return res.status(404).send('Usuario no encontrado');
-      }
-
-      const profileUser = results[0];
 
       res.render('profile', {
-        title: `Perfil de ${profileUser.nombre} - CineVault`,
+        title: 'Perfil de ' + profileUser.nombre + ' - CineVault v2',
         user: profileUser,
         currentUser: currentUser,
-        isOwnProfile: currentUser.id === parseInt(userId)
+        favorites: favResults || [],
+        isOwnProfile: currentUser.id === targetUserId
       });
     });
-  } catch (error) {
-    console.error('Error obteniendo perfil:', error);
-    res.status(500).send('Error interno del servidor');
-  }
+  });
 });
 
-// Ruta de comments segura (con sanitización XSS)
+// ====================================================
+// PELÍCULAS Y COMENTARIOS (SANIZACIÓN Y ESCAPADO XSS A03)
+// ====================================================
+
+// GET /pelicula/:id - Detalle y comentarios
 app.get('/pelicula/:id', async (req, res) => {
-  const movieId = req.params.id;
+  const movieId = parseInt(req.params.id, 10);
+
+  if (isNaN(movieId)) {
+    return res.status(400).send('ID de película inválido');
+  }
 
   try {
     const movieDetails = await tmdbService.getMovieDetails(movieId);
+    const currentUser = getCurrentUser(req);
+
     const comments = await new Promise((resolve, reject) => {
-      const query = `SELECT comentarios.id, comentarios.texto, comentarios.fecha, usuarios.nombre as usuario_nombre FROM comentarios JOIN usuarios ON comentarios.usuario_id = usuarios.id WHERE comentarios.pelicula_id = ? AND comentarios.aprobado = TRUE ORDER BY comentarios.fecha DESC`;
+      const query = 'SELECT c.id, c.texto, c.fecha, u.nombre as usuario_nombre FROM comentarios c JOIN usuarios u ON c.usuario_id = u.id WHERE c.pelicula_id_tmdb = ? ORDER BY c.fecha DESC';
       pool.query(query, [movieId], (error, results) => {
         if (error) reject(error);
         else resolve(results);
@@ -419,48 +485,244 @@ app.get('/pelicula/:id', async (req, res) => {
     });
 
     res.render('movie-detail', {
-      title: `${movieDetails.title} - CineVault`,
+      title: movieDetails.title + ' - CineVault v2',
       movie: movieDetails,
       comments: comments,
-      user: req.session.user
+      user: currentUser
     });
   } catch (error) {
-    console.error('Error obteniendo detalles de película:', error);
-    res.status(500).send('Error obteniendo detalles de película');
+    console.error('Error obteniendo detalles de película:', error.message);
+    res.status(500).send('Error al obtener detalles de la película');
   }
 });
 
-// Endpoint para agregar comment seguro (con sanitización)
-app.post('/pelicula/:id/comentario', async (req, res) => {
-  const movieId = req.params.id;
-  const { texto } = req.body;
+// POST /pelicula/:id/comentario - PREPARED STATEMENTS + SANITIZACIÓN XSS
+app.post('/pelicula/:id/comentario', [
+  body('texto').trim().notEmpty().withMessage('El comentario no puede estar vacío').isLength({ max: 1000 }).withMessage('Máximo 1000 caracteres')
+], (req, res) => {
+  const movieId = parseInt(req.params.id, 10);
   const currentUser = getCurrentUser(req);
 
   if (!currentUser) {
     return res.status(401).json({ error: 'Autenticación requerida' });
   }
 
-  // Sanitizar input
-  const sanitizedText = sanitizeInput(texto);
+  if (isNaN(movieId)) {
+    return res.status(400).json({ error: 'ID de película inválido' });
+  }
+
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ error: errors.array()[0].msg });
+  }
+
+  // Sanitización de entrada contra XSS
+  const sanitizedText = sanitizeInput(req.body.texto);
+
+  // Prepared Statement
+  const query = 'INSERT INTO comentarios (usuario_id, pelicula_id_tmdb, texto) VALUES (?, ?, ?)';
+
+  pool.query(query, [currentUser.id, movieId, sanitizedText], (error, results) => {
+    if (error) {
+      console.error('Error agregando comentario:', error.message);
+      return res.status(500).json({ error: 'Error agregando comentario' });
+    }
+
+    res.json({ success: true, commentId: results.insertId });
+  });
+});
+
+// POST /comentario/:id/reportar - Reportar comentario
+app.post('/comentario/:id/reportar', [
+  body('motivo').trim().notEmpty().withMessage('El motivo es requerido')
+], (req, res) => {
+  const commentId = parseInt(req.params.id, 10);
+  const currentUser = getCurrentUser(req);
+
+  if (!currentUser) {
+    return res.status(401).json({ error: 'Autenticación requerida' });
+  }
+
+  if (isNaN(commentId)) {
+    return res.status(400).json({ error: 'ID de comentario inválido' });
+  }
+
+  const sanitizedMotivo = sanitizeInput(req.body.motivo);
+
+  const query = 'INSERT INTO reportes (comentario_id, usuario_id, motivo) VALUES (?, ?, ?)';
+
+  pool.query(query, [commentId, currentUser.id, sanitizedMotivo], (error, results) => {
+    if (error) {
+      console.error('Error reportando comentario:', error.message);
+      return res.status(500).json({ error: 'Error al procesar el reporte' });
+    }
+
+    logActividad(currentUser.id, 'comentario reportado');
+    res.json({ success: true, reportId: results.insertId });
+  });
+});
+
+// ====================================================
+// FAVORITOS (PREPARED STATEMENTS)
+// ====================================================
+
+// POST /pelicula/:id/favorito
+app.post('/pelicula/:id/favorito', (req, res) => {
+  const movieId = parseInt(req.params.id, 10);
+  const currentUser = getCurrentUser(req);
+
+  if (!currentUser) {
+    return res.status(401).json({ error: 'Autenticación requerida' });
+  }
+
+  if (isNaN(movieId)) {
+    return res.status(400).json({ error: 'ID de película inválido' });
+  }
+
+  const checkQuery = 'SELECT id FROM favoritos WHERE usuario_id = ? AND pelicula_id_tmdb = ?';
+
+  pool.query(checkQuery, [currentUser.id, movieId], (checkError, checkResults) => {
+    if (checkError) {
+      console.error('Error verificando favorito:', checkError.message);
+      return res.status(500).json({ error: 'Error interno del servidor' });
+    }
+
+    if (checkResults.length > 0) {
+      // Quitar de favoritos
+      pool.query('DELETE FROM favoritos WHERE usuario_id = ? AND pelicula_id_tmdb = ?', [currentUser.id, movieId], (delError) => {
+        if (delError) return res.status(500).json({ error: 'Error al eliminar favorito' });
+        res.json({ success: true, favorited: false });
+      });
+    } else {
+      // Agregar a favoritos
+      pool.query('INSERT INTO favoritos (usuario_id, pelicula_id_tmdb) VALUES (?, ?)', [currentUser.id, movieId], (insError) => {
+        if (insError) return res.status(500).json({ error: 'Error al guardar favorito' });
+        res.json({ success: true, favorited: true });
+      });
+    }
+  });
+});
+
+// ====================================================
+// MITIGACIÓN DE SSRF (A10)
+// ====================================================
+
+// POST /import-image - VALIDACIÓN RIGUROSA DE URL / IP DOMAIN WHITELIST
+app.post('/import-image', async (req, res) => {
+  const { url } = req.body;
+  const currentUser = getCurrentUser(req);
+
+  if (!currentUser) {
+    return res.status(401).json({ error: 'Autenticación requerida' });
+  }
+
+  if (!url || typeof url !== 'string') {
+    return res.status(400).json({ error: 'URL requerida' });
+  }
+
+  // Validación anti-SSRF (A10)
+  if (!validateSSRFUrl(url)) {
+    return res.status(400).json({ error: 'URL no permitida por políticas de seguridad (SSRF bloqueado)' });
+  }
 
   try {
-    const query = 'INSERT INTO comentarios (usuario_id, pelicula_id_tmdb, texto, fecha) VALUES (?, ?, ?, NOW())';
-
-    pool.query(query, [currentUser.id, movieId, sanitizedText], (error, results) => {
-      if (error) {
-        console.error('Error agregando comentario:', error);
-        return res.status(500).json({ error: 'Error agregando comentario' });
-      }
-
-      res.json({ success: true, commentId: results.insertId });
+    const axios = require('axios');
+    const response = await axios.get(url, {
+      responseType: 'arraybuffer',
+      timeout: 3000,
+      maxContentLength: 5 * 1024 * 1024 // Máximo 5MB
     });
+
+    const filename = crypto.randomBytes(8).toString('hex') + '.img';
+    const uploadDir = path.join(__dirname, 'public', 'uploads');
+
+    if (!fs.existsSync(uploadDir)) {
+      fs.mkdirSync(uploadDir, { recursive: true });
+    }
+
+    const uploadPath = path.join(uploadDir, filename);
+    fs.writeFileSync(uploadPath, response.data);
+
+    res.json({ success: true, filename: filename, contentLength: response.data.length });
   } catch (error) {
-    console.error('Error agregando comentario:', error);
-    res.status(500).json({ error: 'Error interno del servidor' });
+    console.error('Error importando imagen:', error.message);
+    res.status(400).json({ error: 'No se pudo descargar la imagen o el destino no respondió' });
   }
 });
 
-// Admin routes seguras
+// ====================================================
+// MITIGACIÓN DE RCE / COMMAND INJECTION (A03)
+// ====================================================
+
+// POST /thumbnail - REEMPLAZO DE exec() POR execFile() SIN SHELL
+app.post('/thumbnail', (req, res) => {
+  const { archivo } = req.body;
+  const currentUser = getCurrentUser(req);
+
+  if (!currentUser) {
+    return res.status(401).json({ error: 'Autenticación requerida' });
+  }
+
+  if (!archivo || typeof archivo !== 'string') {
+    return res.status(400).json({ error: 'Nombre de archivo requerido' });
+  }
+
+  // Prevenir Path Traversal
+  const safeFilename = path.basename(archivo);
+  const allowedExtensions = ['.jpg', '.jpeg', '.png', '.mp4', '.avi', '.img'];
+  const ext = path.extname(safeFilename).toLowerCase();
+
+  if (!allowedExtensions.includes(ext)) {
+    return res.status(400).json({ error: 'Extensión de archivo no permitida' });
+  }
+
+  const uploadDir = path.join(__dirname, 'public', 'uploads');
+  const inputPath = path.join(uploadDir, safeFilename);
+  const outputPath = path.join(uploadDir, 'thumb_' + safeFilename + '.jpg');
+
+  // USO SEGURO DE execFile(): No utiliza shell (/bin/sh o cmd.exe), pasando argumentos en un Array
+  execFile('ffmpeg', ['-i', inputPath, '-frames:v', '1', '-y', outputPath], { timeout: 5000 }, (error, stdout, stderr) => {
+    if (error) {
+      console.error('Error en ejecución ffmpeg (controlado):', error.message);
+      return res.status(500).json({ error: 'Error procesando miniatura o ffmpeg no instalado' });
+    }
+
+    res.json({
+      success: true,
+      filename: 'thumb_' + safeFilename + '.jpg'
+    });
+  });
+});
+
+// ====================================================
+// PANEL DE ADMINISTRACIÓN (RBAC & PREPARED STATEMENTS)
+// ====================================================
+
+// GET /admin/dashboard
+app.get('/admin/dashboard', (req, res) => {
+  const currentUser = getCurrentUser(req);
+
+  if (!currentUser || !isAdmin(currentUser)) {
+    return res.status(403).send('<h1>403 Prohibido</h1><p>Acceso denegado: Se requieren privilegios de administrador.</p>');
+  }
+
+  const queryActividad = 'SELECT a.id, a.accion, a.fecha, u.email FROM logs_seguridad a LEFT JOIN usuarios u ON a.usuario_id = u.id ORDER BY a.fecha DESC LIMIT 50';
+
+  pool.query(queryActividad, (error, actividad) => {
+    if (error) {
+      console.error('Error obteniendo actividad:', error.message);
+      return res.status(500).send('Error interno del servidor');
+    }
+
+    res.render('admin-dashboard', {
+      title: 'Panel Admin - Dashboard - CineVault v2',
+      actividad: actividad || [],
+      currentUser: currentUser
+    });
+  });
+});
+
+// GET /admin/users
 app.get('/admin/users', (req, res) => {
   const currentUser = getCurrentUser(req);
 
@@ -468,20 +730,45 @@ app.get('/admin/users', (req, res) => {
     return res.status(403).send('Acceso no autorizado');
   }
 
-  pool.query('SELECT id, email, nombre, rol FROM usuarios', (error, results) => {
+  pool.query('SELECT id, email, nombre, rol, bloqueado FROM usuarios', (error, results) => {
     if (error) {
-      console.error('Error obteniendo usuarios:', error);
-      return res.status(500).send('Error obteniendo usuarios');
+      console.error('Error obteniendo usuarios:', error.message);
+      return res.status(500).send('Error interno del servidor');
     }
 
     res.render('admin-users', {
-      title: 'Panel Admin - Usuarios - CineVault',
-      users: results,
+      title: 'Panel Admin - Usuarios - CineVault v2',
+      users: results || [],
       currentUser: currentUser
     });
   });
 });
 
+// POST /admin/users/:id/block - PREPARED STATEMENTS
+app.post('/admin/users/:id/block', (req, res) => {
+  const targetId = parseInt(req.params.id, 10);
+  const currentUser = getCurrentUser(req);
+
+  if (!currentUser || !isAdmin(currentUser)) {
+    return res.status(403).json({ error: 'Acceso no autorizado' });
+  }
+
+  if (isNaN(targetId)) {
+    return res.status(400).json({ error: 'ID de usuario inválido' });
+  }
+
+  pool.query('UPDATE usuarios SET bloqueado = TRUE WHERE id = ?', [targetId], (error) => {
+    if (error) {
+      console.error('Error bloqueando usuario:', error.message);
+      return res.status(500).json({ error: 'Error al bloquear usuario' });
+    }
+
+    logActividad(targetId, 'usuario bloqueado por admin');
+    res.json({ success: true });
+  });
+});
+
+// GET /admin/comments
 app.get('/admin/comments', (req, res) => {
   const currentUser = getCurrentUser(req);
 
@@ -489,22 +776,48 @@ app.get('/admin/comments', (req, res) => {
     return res.status(403).send('Acceso no autorizado');
   }
 
-  const query = `SELECT comentarios.id, comentarios.texto, comentarios.fecha, usuarios.nombre as usuario_nombre, peliculas.titulo as pelicula_titulo FROM comentarios JOIN usuarios ON comentarios.usuario_id = usuarios.id JOIN peliculas ON comentarios.pelicula_id_tmdb = peliculas.id_tmdb WHERE comentarios.aprobado = FALSE ORDER BY comentarios.fecha DESC`;
+  const query = 'SELECT c.id, c.texto, c.fecha, u.nombre as usuario_nombre, p.titulo as pelicula_titulo FROM comentarios c JOIN usuarios u ON c.usuario_id = u.id LEFT JOIN peliculas p ON c.pelicula_id_tmdb = p.id_tmdb ORDER BY c.fecha DESC';
 
   pool.query(query, (error, results) => {
     if (error) {
-      console.error('Error obteniendo comentarios:', error);
-      return res.status(500).send('Error obteniendo comentarios');
+      console.error('Error obteniendo comentarios:', error.message);
+      return res.status(500).send('Error al obtener comentarios');
     }
 
     res.render('admin-comments', {
-      title: 'Panel Admin - Comentarios - CineVault',
-      comments: results,
+      title: 'Panel Admin - Comentarios - CineVault v2',
+      comments: results || [],
       currentUser: currentUser
     });
   });
 });
 
+// POST /admin/comments/:id/delete
+app.post('/admin/comments/:id/delete', (req, res) => {
+  const commentId = parseInt(req.params.id, 10);
+  const currentUser = getCurrentUser(req);
+
+  if (!currentUser || !isAdmin(currentUser)) {
+    return res.status(403).json({ error: 'Acceso no autorizado' });
+  }
+
+  if (isNaN(commentId)) {
+    return res.status(400).json({ error: 'ID inválido' });
+  }
+
+  pool.query('DELETE FROM reportes WHERE comentario_id = ?', [commentId], () => {
+    pool.query('DELETE FROM comentarios WHERE id = ?', [commentId], (error) => {
+      if (error) {
+        console.error('Error eliminando comentario:', error.message);
+        return res.status(500).json({ error: 'Error al eliminar comentario' });
+      }
+
+      res.json({ success: true });
+    });
+  });
+});
+
+// GET /admin/reports
 app.get('/admin/reports', (req, res) => {
   const currentUser = getCurrentUser(req);
 
@@ -512,195 +825,77 @@ app.get('/admin/reports', (req, res) => {
     return res.status(403).send('Acceso no autorizado');
   }
 
-  const query = `SELECT reportes.id, reportes.comentario_id, reportes.usuario_id, reportes.motivo, reportes.fecha, reportes.estado, comentarios.texto FROM reportes JOIN comentarios ON reportes.comentario_id = comentarios.id WHERE reportes.estado = 'pendiente' ORDER BY reportes.fecha DESC`;
+  const query = 'SELECT r.id, r.comentario_id, r.motivo, r.fecha, r.estado, u.email as reportado_por, c.texto as comentario_texto FROM reportes r JOIN usuarios u ON r.usuario_id = u.id JOIN comentarios c ON r.comentario_id = c.id ORDER BY r.fecha DESC';
 
   pool.query(query, (error, results) => {
     if (error) {
-      console.error('Error obteniendo reportes:', error);
-      return res.status(500).send('Error obteniendo reportes');
+      console.error('Error obteniendo reportes:', error.message);
+      return res.status(500).send('Error al obtener reportes');
     }
 
     res.render('admin-reports', {
-      title: 'Panel Admin - Reportes - CineVault',
-      reports: results,
+      title: 'Panel Admin - Reportes - CineVault v2',
+      reports: results || [],
       currentUser: currentUser
     });
   });
 });
 
-// Ruta de upload de archivo segura (RCE)
-app.post('/upload', async (req, res) => {
-  const currentUser = getCurrentUser(req);
-
-  if (!currentUser) {
-    return res.status(401).json({ error: 'Autenticación requerida' });
-  }
-
-  if (!req.files || !req.files.thumbnail) {
-    return res.status(400).json({ error: 'Archivo requerido' });
-  }
-
-  const file = req.files.thumbnail;
-
-  if (!validateFileUpload(file.name)) {
-    return res.status(400).json({ error: 'Tipo de archivo no permitido' });
-  }
-
-  try {
-    // Guardar archivo con nombre seguro
-    const sanitizedFilename = crypto.createHash('md5').update(Date.now().toString() + file.name).digest('hex') + path.extname(file.name);
-    const uploadPath = path.join(__dirname, 'public', 'uploads', sanitizedFilename);
-
-    // Validar que el path está dentro del directorio permitido
-    if (!uploadPath.startsWith(path.join(__dirname, 'public', 'uploads'))) {
-      return res.status(400).json({ error: 'Intentando acceso no autorizado' });
-    }
-
-    await file.mv(uploadPath);
-
-    // Generar miniatura usando execFile seguro (no exec)
-    const thumbnailPath = uploadPath.replace(path.extname(uploadPath), '_thumbnail.png');
-
-    execFile('ffmpeg', ['-i', uploadPath, '-vf', 'scale=300:200', '-frames:v', '1', thumbnailPath], { maxBuffer: 1024 * 1024 }, (error) => {
-      if (error) {
-        console.error('Error generando miniatura:', error);
-      }
-
-      res.json({ 
-        success: true, 
-        filename: sanitizedFilename,
-        thumbnail: path.basename(thumbnailPath)
-      });
-    });
-
-  } catch (error) {
-    console.error('Error en upload:', error);
-    res.status(500).json({ error: 'Error interno del servidor' });
-  }
-});
-
-// Ruta de importación de imagen segura (SSRF)
-app.post('/import-image', async (req, res) => {
-  const currentUser = getCurrentUser(req);
-
-  if (!currentUser) {
-    return res.status(401).json({ error: 'Autenticación requerida' });
-  }
-
-  const { url } = req.body;
-
-  if (!url) {
-    return res.status(400).json({ error: 'URL requerida' });
-  }
-
-  // Validar URL contra SSRF
-  if (!validateDomain(url)) {
-    return res.status(400).json({ error: 'URL no permitida para seguridad' });
-  }
-
-  try {
-    const response = await axios.get(url, { responseType: 'arraybuffer' });
-
-    // Guardar imagen
-    const filename = crypto.createHash('md5').update(Date.now().toString() + url).digest('hex') + '.jpg';
-    const uploadPath = path.join(__dirname, 'public', 'uploads', filename);
-
-    fs.writeFileSync(uploadPath, response.data);
-
-    res.json({ success: true, filename: filename });
-  } catch (error) {
-    console.error('Error importando imagen:', error);
-    res.status(500).json({ error: 'Error al importar imagen' });
-  }
-});
-
-// Ruta de logout segura
-app.get('/logout', (req, res) => {
-  req.session.destroy();
-  res.clearCookie('token');
-  res.redirect('/');
-});
-
-// Rutas de health check
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
-});
-
-// Rutas de gestión de reportes en admin
-app.post('/admin/reports/:id', async (req, res) => {
-  const reportId = req.params.id;
-  const { action } = req.body;
+// POST /admin/reports/:id/resolve
+app.post('/admin/reports/:id/resolve', (req, res) => {
+  const reportId = parseInt(req.params.id, 10);
   const currentUser = getCurrentUser(req);
 
   if (!currentUser || !isAdmin(currentUser)) {
-    return res.status(403).send('Acceso no autorizado');
+    return res.status(403).json({ error: 'Acceso no autorizado' });
   }
 
-  try {
-    if (action === 'approve') {
-      // Aprobar comentario
-      const queryComment = 'SELECT comentario_id FROM reportes WHERE id = ?';
-      pool.query(queryComment, [reportId], (error, results) => {
-        if (error) {
-          console.error('Error obteniendo reporte:', error);
-          return res.status(500).send('Error');
-        }
+  if (isNaN(reportId)) {
+    return res.status(400).json({ error: 'ID inválido' });
+  }
 
-        const commentId = results[0].comentario_id;
-
-        // Actualizar comentario aprobado
-        const queryUpdateComment = 'UPDATE comentarios SET aprobado = TRUE WHERE id = ?';
-        pool.query(queryUpdateComment, [commentId]);
-
-        // Marcar reporte como resuelto
-        const queryUpdateReport = 'UPDATE reportes SET estado = "resuelto" WHERE id = ?';
-        pool.query(queryUpdateReport, [reportId]);
-
-        res.json({ success: true });
-      });
-    } else if (action === 'delete') {
-      // Eliminar comentario reportado
-      const queryComment = 'SELECT comentario_id FROM reportes WHERE id = ?';
-      pool.query(queryComment, [reportId], (error, results) => {
-        if (error) {
-          console.error('Error obteniendo reporte:', error);
-          return res.status(500).send('Error');
-        }
-
-        const commentId = results[0].comentario_id;
-
-        // Eliminar comentario
-        const queryDeleteComment = 'DELETE FROM comentarios WHERE id = ?';
-        pool.query(queryDeleteComment, [commentId]);
-
-        // Marcar reporte como resuelto
-        const queryUpdateReport = 'UPDATE reportes SET estado = "resuelto" WHERE id = ?';
-        pool.query(queryUpdateReport, [reportId]);
-
-        res.json({ success: true });
-      });
+  pool.query("UPDATE reportes SET estado = 'resuelto' WHERE id = ?", [reportId], (error) => {
+    if (error) {
+      console.error('Error resolviendo reporte:', error.message);
+      return res.status(500).json({ error: 'Error al resolver reporte' });
     }
-  } catch (error) {
-    console.error('Error procesando reporte:', error);
-    res.status(500).send('Error interno del servidor');
-  }
+
+    res.json({ success: true });
+  });
 });
 
-// Middleware de manejo de errores
+// ====================================================
+// HEALTH CHECK SEGURO
+// ====================================================
+
+app.get('/health', (req, res) => {
+  pool.query('SELECT 1', (error) => {
+    if (error) {
+      return res.status(500).json({ status: 'error', code: 'DB_UNAVAILABLE' });
+    }
+    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  });
+});
+
+// ====================================================
+// MANEJO DE ERRORES (SECURITY MISCONFIGURATION A05)
+// ====================================================
+
+// Sin fugas de stack trace en cliente
 app.use((err, req, res, next) => {
-  console.error(err.stack);
-  res.status(500).send('Error interno del servidor');
+  console.error('[ERROR INTERNO SERVER]', err.stack);
+  res.status(500).send('<h1>Error interno del servidor</h1><p>Ha ocurrido un error inesperado. El incidente ha sido registrado.</p>');
 });
 
 app.use((req, res) => {
   res.status(404).render('404', {
-    title: 'Página no encontrada - CineVault',
-    user: req.session.user
+    title: 'Página no encontrada - CineVault v2',
+    user: getCurrentUser(req)
   });
 });
 
 // Iniciar servidor
 app.listen(PORT, () => {
-  console.log(`CineVault servidor seguro corriendo en puerto ${PORT}`);
-  console.log(`URL: http://localhost:${PORT}`);
+  console.log('[V2 - SEGURA] CineVault corriendo en puerto ' + PORT);
+  console.log('URL: http://localhost:' + PORT);
 });
